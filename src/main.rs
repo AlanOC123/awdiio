@@ -19,14 +19,20 @@ use cpal::{
     Error, ErrorKind, FromSample, HostId, Sample, SampleFormat, SupportedStreamConfig,
 };
 
-use awdiio::{get_blackhole_device, wav_spec_from_config, write_input_data};
+use awdiio::{
+    get_blackhole_device,
+    get_device_input_config,
+    wav_spec_from_config,
+    write_input_data,
+    AudioError
+};
 
-fn main() -> Result<(), AnyhowError> {
+fn run() -> Result<(), AudioError> {
     // Pick the device
-    let device = get_blackhole_device().unwrap();
+    let device = get_blackhole_device()?;
 
     // Ask for the format
-    let config = device.default_input_config().unwrap();
+    let config = get_device_input_config(&device)?;
 
     // Open a matching file
     const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/recorded.wav");
@@ -39,11 +45,22 @@ fn main() -> Result<(), AnyhowError> {
     let writer = Arc::new(Mutex::new(Some(writer)));
     let writer2 = writer.clone();
 
-    let err_fn = move |err: Error| match err.kind() {
-        ErrorKind::DeviceChanged | ErrorKind::Xrun | ErrorKind::RealtimeDenied => {
-            eprintln!("{err}")
+    let err_fn = move |err: cpal::Error| {
+        use cpal::ErrorKind::*;
+        match err.kind() {
+            Xrun => {
+                eprintln!("Potential Audio Glitch. Buffer over/underrun found.");
+            },
+            DeviceChanged => {
+                eprintln!("Device changed mid stream.")
+            },
+            RealtimeDenied => {
+                eprintln!("System denied real time audio priority.")
+            },
+            _ => {
+                eprintln!("Unknown error: {:?}", err.message())
+            }
         }
-        _ => eprintln!("Stream error: {err}"),
     };
 
     let stream = match config.sample_format() {
@@ -54,9 +71,7 @@ fn main() -> Result<(), AnyhowError> {
             None
         )?,
         sample_format => {
-            return Err(AnyhowError::msg(format!(
-                "Unsupported sample format '{sample_format}'"
-            )))
+            return Err(AudioError::UnsupportedFormat(sample_format))
         }
     };
 
@@ -68,7 +83,15 @@ fn main() -> Result<(), AnyhowError> {
 
     // Close the file
     drop(stream);
+
     writer.lock().unwrap().take().unwrap().finalize()?;
     println!("Recording finished. Written to: {PATH}");
     Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("{e}");
+        std::process::exit(1)
+    }
 }
